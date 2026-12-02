@@ -121,6 +121,7 @@ Save it as a `.txt` file and run it the same way. If a name has a typo or is cut
 | Add this | To |
 |---|---|
 | `--dry-run` | Check every card resolves, without downloading images or making a PDF. A good first step for a new list. |
+| `--no-art` | Turn card art off: plain black-on-white text cards (name, cost, type, rules text, stats). Uses almost no ink and downloads no images. |
 | `--no-backs` | Print only the front of double-faced cards |
 | `--no-ub` | Use non-Universes Beyond art wherever a non-UB printing exists |
 | `--page a4` | Print on A4 paper instead of US Letter |

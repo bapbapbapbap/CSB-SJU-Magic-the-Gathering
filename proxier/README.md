@@ -51,6 +51,7 @@ SB: 1 Swords to Plowshares
 |---|---|
 | `--skip-basics` | Leaves out basic lands: Plains, Island, Swamp, Mountain, Forest, Wastes, and snow basics. It checks the name first, so basics are never sent to the API, then checks each card's Scryfall type line to catch anything listed under another name. Dryad Arbor and other nonbasic Forests still print. Page 1 of the PDF says which basics were left out and how many, e.g. *Basic lands not included (16): 12 Forest, 3 Snow-Covered Island, 1 Wastes*. |
 | `--exclude-category NAME` | Drops rows in that Archidekt category or Moxfield board. Repeatable. Default: `Maybeboard` and `Sideboard` (neither is part of a Commander deck). `--exclude-category none` prints everything. |
+| `--no-art` | Turns card art off. Instead of printing Scryfall's card images, each card is typeset in black on white from Scryfall's card data: name, mana cost, type line, rules text, and power/toughness, loyalty or defense. Nothing is downloaded but the card data, and a page takes almost no ink. Split, adventure and flip cards print with both halves on one card, divided by a dashed line. Double-faced cards print one card per face, marked *front face* / *back face* in the bottom strip (`--no-backs` still drops the back). Long rules text shrinks to fit rather than being cut. Each card carries its set and collector number and *Playtest card - not for sale*. Mana symbols print as text: `{2}{G}`, `{T}`. `--no-ub` does nothing in this mode, since there's no art to swap. |
 | `--no-backs` | Prints only the front of double-faced cards. Default is front and back as separate cards. |
 | `--no-ub` | Swaps Universes Beyond printings (Final Fantasy, Spider-Man, Lord of the Rings, Secret Lair crossovers, etc.) for non-UB art, using Scryfall's `prefer:notub`. It first asks Scryfall which of the deck's printings are UB (`is:ub`) and only replaces those, so a non-UB printing you chose stays put. It also overrides UB printings pinned by Scryfall ID or set + number, since Archidekt exports pin every card. Cards that were only ever printed as UB (The One Ring, for one) keep their UB art and are listed in the output (`only printed as Universes Beyond, kept: ...`). Each swap is printed too (`non-UB art: Sol Ring (FIN 255) -> C21 263`). Omenpaths and Universes Within versions count as non-UB, so a Spider-Man card comes out with its in-universe Magic art. Costs about two extra API calls per 15 cards. |
 | `--no-fuzzy` | Turns off typo correction. By default, a name that doesn't match exactly is retried with Scryfall's fuzzy search, and every correction is printed (`corrected (line 12): 'Swords to Plow' -> Swords to Plowshares`). It completes partial or missing words; it won't fix swapped letters so you can check it. Printings pinned by Scryfall ID or by set + collector number are never guessed. |
@@ -65,6 +66,8 @@ Any card that still can't be found is listed with its line number, in the termin
 
 **Typical Commander run:** `python mtg_proxier.py deck.csv --skip-basics`
 
+**Same deck, no art, almost no ink:** `python mtg_proxier.py deck.csv --skip-basics --no-art`
+
 ## Being a good Scryfall citizen
 
 Scryfall's API is free, and the tool follows their rules for using it:
@@ -72,7 +75,7 @@ Scryfall's API is free, and the tool follows their rules for using it:
 - Sends a real `User-Agent` (`mtg-proxier/<version>`) and an `Accept` header, which are required.
 - Looks cards up with `/cards/collection`, 75 at a time, no faster than 2 requests a second, and backs off on `429`.
 - Caches images for 24 hours (in `~/.cache/mtg-proxier`), so reprinting a deck doesn't hit the network again.
-- Prints card images **unaltered**: no cropping, stretching, recoloring, or watermarks, so the artist credit and copyright line stay on every card.
+- Prints card images **unaltered**: no cropping, stretching, recoloring, or watermarks, so the artist credit and copyright line stay on every card. To leave the art out, `--no-art` doesn't touch the images at all: it never downloads them and typesets the card from its text instead.
 
 ## Proxies, not counterfeits
 
@@ -92,6 +95,8 @@ Every PDF credits each owner for what's theirs. You can see this in any PDF view
 | Not included (`/NotIncluded`) | The same page-1 notes: basics left out with their counts, and cards not found. Never cut short, even when the page margin has to be. |
 
 The GPL is never stated as the license of the PDF itself. The PDF is mostly Wizards' card art, and that was never ours to license.
+
+With `--no-art` there are no images in the PDF at all, so the same fields drop every mention of them: Rights credits Wizards for the card text and names, Source says only card data came from Scryfall, and Subject says the cards are text only.
 
 ## License
 

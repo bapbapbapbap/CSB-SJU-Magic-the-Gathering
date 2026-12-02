@@ -724,3 +724,92 @@ def test_without_no_ub_nothing_is_searched(tmp_path, capsys):
     s = FakeSession()
     mp.main([str(deck), "--dry-run", "--cache-dir", str(tmp_path / "c")], session=s, sleep=lambda _: None)
     assert "Sol Ring (FIN 255)" in capsys.readouterr().out and s.searches == []
+
+
+# ---------------------------------------------------------------- --no-art (text-only cards)
+
+def _pdf_text(path):
+    return subprocess.run(["pdftotext", "-layout", str(path), "-"], capture_output=True, text=True).stdout
+
+
+PLANESWALKER_DFC = {
+    "object": "card", "id": _uuid("mh3", "242"), "name": "Tamiyo, Inquisitive Student // Tamiyo, Seasoned Scholar",
+    "set": "mh3", "collector_number": "242", "layout": "transform",
+    "card_faces": [
+        {"name": "Tamiyo, Inquisitive Student", "mana_cost": "{U}",
+         "type_line": "Legendary Creature — Moonfolk Wizard", "oracle_text": "Flying",
+         "power": "0", "toughness": "3", "image_uris": {"png": "https://x/a.png"}},
+        {"name": "Tamiyo, Seasoned Scholar", "mana_cost": "",
+         "type_line": "Legendary Planeswalker — Tamiyo",
+         "oracle_text": "−3: Return target instant or sorcery card from your graveyard to your hand.",
+         "loyalty": "2", "image_uris": {"png": "https://x/b.png"}}]}
+SPLIT = {"object": "card", "id": _uuid("mh2", "290"), "name": "Fire // Ice", "set": "mh2",
+         "collector_number": "290", "image_uris": {"png": "https://x/c.png"},
+         "card_faces": [
+             {"name": "Fire", "mana_cost": "{1}{R}", "type_line": "Instant",
+              "oracle_text": "Fire deals 2 damage divided as you choose among one or two targets."},
+             {"name": "Ice", "mana_cost": "{1}{U}", "type_line": "Instant",
+              "oracle_text": "Tap target permanent.\nDraw a card."}]}
+
+
+def test_text_cards_split_follows_face_images():
+    dfc = mp.text_cards(PLANESWALKER_DFC, backs=True)
+    assert [len(t.faces) for t in dfc] == [1, 1]                       # one card per face
+    assert [t.side for t in dfc] == ["front face", "back face"]
+    assert len(mp.text_cards(PLANESWALKER_DFC, backs=False)) == 1
+    (split,) = mp.text_cards(SPLIT, backs=True)
+    assert [f["name"] for f in split.faces] == ["Fire", "Ice"]          # both halves on one card
+    assert split.set == "MH2" and split.collector_number == "290"
+    sol = next(c for c in DB if c["name"] == "Sol Ring")
+    (one,) = mp.text_cards(sol, backs=True)
+    assert one.faces == [sol]
+    brazen = next(c for c in DB if c["name"].startswith("Brazen"))     # faces with names only
+    assert mp.text_cards(brazen, backs=True)[0].faces == [brazen]
+
+
+def test_pdf_text_swaps_characters_the_builtin_fonts_lack():
+    assert mp.pdf_text("−3: Draw. — Lim-Dûl") == "-3: Draw. — Lim-Dûl"
+    assert mp.pdf_text("あ") == "?"
+
+
+def test_text_card_fits_a_wall_of_text(tmp_path):
+    wall = {"name": "Wall", "mana_cost": "{1}{B}", "type_line": "Enchantment — Aura",
+            "oracle_text": "\n".join(["Enchanted creature gets +1/+1 and doesn't untap during "
+                                      "its controller's untap step."] * 9),
+            "set": "ice", "collector_number": "118"}
+    out = tmp_path / "w.pdf"
+    mp.render_pdf(mp.text_cards(wall, True), out, mp.Layout(), art=False)
+    assert _pdf_text(out).count("untap step") == 9                     # shrunk, not cut
+
+
+def test_no_art_end_to_end(tmp_path, capsys):
+    from pypdf import PdfReader
+    deck = tmp_path / "d.txt"
+    deck.write_text("2 Sol Ring\n1 Delver of Secrets\n")
+    out = tmp_path / "d.pdf"
+    s = FakeSession()
+    rc = mp.main([str(deck), "-o", str(out), "--no-art", "--cache-dir", str(tmp_path / "c")],
+                 session=s, sleep=lambda _: None)
+    assert rc == 0
+    assert not [u for u in s.gets if "cards.scryfall.io" in u]          # no image downloads
+    assert not list((tmp_path / "c").iterdir())
+    assert "4 text-only cards" in capsys.readouterr().out               # 2 Sol Ring + Delver front/back
+    r = PdfReader(str(out))
+    assert all(not p["/Resources"].get("/XObject") for p in r.pages)    # nothing but text and lines
+    txt = _pdf_text(out)
+    assert "Sol Ring" in txt and "Delver of Secrets" in txt and "Insectile Aberration" in txt
+    assert "back face" in txt and "Card images" not in txt
+    info = r.metadata
+    assert info["/Rights"] == mp.META_RIGHTS_NO_ART and "images" not in info["/Rights"]
+    assert "text only" in info["/Subject"] and "Card images" not in info["/Source"]
+    assert "GPL" not in info["/Rights"] + info["/Subject"] + info["/Source"]
+
+
+def test_no_art_makes_no_ub_a_no_op(tmp_path, capsys):
+    deck = tmp_path / "d.txt"
+    deck.write_text("1 Sol Ring (FIN) 255\n")
+    s = FakeSession()
+    rc = mp.main([str(deck), "-o", str(tmp_path / "d.pdf"), "--no-art", "--no-ub",
+                  "--cache-dir", str(tmp_path / "c")], session=s, sleep=lambda _: None)
+    assert rc == 0 and s.searches == []
+    assert "--no-ub skipped" in capsys.readouterr().out
