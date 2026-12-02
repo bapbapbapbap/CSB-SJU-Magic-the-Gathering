@@ -6,7 +6,7 @@ No hinge, magnet or latch: the two halves close over each other and hold by fric
 | File | Part | Height | Fit tolerance |
 |---|---|---|---|
 | `deckbox-82x75-top.stl` | Lid | 61.0 mm | 0.05 mm gap |
-| `deckbox-82x75-bottom.stl` | Base | 68.9 mm | 0.1 mm gap, 0.8 mm bevel on the lower edge |
+| `deckbox-82x75-bottom.stl` | Base | 68.9 mm | 0.15 mm gap, 0.8 mm bevel on the lower edge |
 
 ## Dimensions (measured from the meshes)
 
@@ -25,6 +25,8 @@ No hinge, magnet or latch: the two halves close over each other and hold by fric
 - Supports:
 
 The friction fit depends on the gap. If the halves bind or fall apart on your printer, the gap is what to change.
+
+> **Tolerances are still being tuned.** The base's gap went from 0.10 mm to 0.15 mm after a 0.10 mm print didn't fit. Expect these files to change again as testing continues.
 
 ## Lining (optional)
 
