@@ -26,7 +26,7 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 API = "https://api.scryfall.com"
 USER_AGENT = f"mtg-proxier/{__version__}"
