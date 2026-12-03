@@ -1,1 +1,3 @@
 *.bat text eol=crlf
+# PDFs are binary: never convert line endings (it breaks their byte offsets)
+*.pdf binary
