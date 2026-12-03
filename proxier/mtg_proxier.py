@@ -7,7 +7,9 @@ playtest cards, using card images from the Scryfall API.
 
 Card images are printed as-is: no cropping, stretching, recoloring or
 watermarks, so the artist and copyright lines stay intact (Scryfall's image
-guidelines). Playtest cards are for personal, non-commercial use.
+guidelines). With --no-art, no images are used at all: each card is typeset
+from Scryfall's card data (name, cost, type line, rules text, stats).
+Playtest cards are for personal, non-commercial use.
 """
 from __future__ import annotations
 
@@ -409,6 +411,33 @@ def face_images(card: dict, size: str, backs: bool) -> list[str]:
     return faces if backs else faces[:1]
 
 
+@dataclass
+class TextCard:
+    """One printed text-only card: the faces typeset on it, top to bottom."""
+    faces: list[dict]
+    set: str = ""
+    collector_number: str = ""
+    side: str = ""                    # "front face" / "back face" on double-faced cards
+
+
+def text_cards(card: dict, backs: bool) -> list[TextCard]:
+    """What --no-art prints for one copy of a card, following the same split
+    as face_images: a card that is one physical image (split, adventure, flip,
+    normal) is one text card with every half on it; a double-faced card whose
+    faces have their own images is one text card per face (front only when
+    backs=False)."""
+    set_, cn = card.get("set", "").upper(), str(card.get("collector_number", ""))
+    faces = card.get("card_faces") or []
+    if "image_uris" in card or not faces:
+        halves = [dict(f) for f in faces] or [card]
+        if faces and not any(f.get("oracle_text") or f.get("type_line") for f in halves):
+            halves = [card]                     # faces carry names only: use the whole card
+        return [TextCard(halves, set_, cn)]
+    printed = faces if backs else faces[:1]
+    sides = ["front face"] + ["back face"] * (len(faces) - 1)
+    return [TextCard([f], set_, cn, sides[i]) for i, f in enumerate(printed)]
+
+
 # --------------------------------------------------------------------------
 # PDF layout
 # --------------------------------------------------------------------------
@@ -459,6 +488,17 @@ META_GENERATOR = (f"Made with mtg-proxier {__version__} ({REPO_URL}). The softwa
                   "GPL-3.0-or-later; that license applies to the software only, not to this "
                   "document or the card images in it.")
 META_KEYWORDS = "Magic: The Gathering; MTG; playtest cards; proxies; not for sale; Scryfall"
+# --no-art: the same credits, minus anything about images, since there are none
+META_SUBJECT_NO_ART = ("Magic: The Gathering playtest cards, text only (no card art). "
+                       "Personal, non-commercial use. Not for sale.")
+META_RIGHTS_NO_ART = ("Card text and card names are \u00a9 Wizards of the Coast LLC. "
+                      "Unofficial Fan Content; not approved or endorsed by Wizards of the Coast. "
+                      "These rights are not covered by any license of the software that made this file.")
+META_SOURCE_NO_ART = ("Card data retrieved from Scryfall (https://scryfall.com) at the time this file "
+                      "was made. Not produced by, endorsed by, or affiliated with Scryfall.")
+META_GENERATOR_NO_ART = (f"Made with mtg-proxier {__version__} ({REPO_URL}), text-only mode. The software "
+                         "is licensed GPL-3.0-or-later; that license applies to the software only, not "
+                         "to this document or the card text in it.")
 
 
 def _xml(s: str) -> str:
@@ -466,7 +506,9 @@ def _xml(s: str) -> str:
              .replace('"', "&quot;"))
 
 
-def _xmp_packet(title: str, producer: str, created: str) -> bytes:
+def _xmp_packet(title: str, producer: str, created: str, art: bool = True) -> bytes:
+    subject, rights, source = ((META_SUBJECT, META_RIGHTS, META_SOURCE) if art else
+                               (META_SUBJECT_NO_ART, META_RIGHTS_NO_ART, META_SOURCE_NO_ART))
     def alt(v):
         return f'<rdf:Alt><rdf:li xml:lang="x-default">{_xml(v)}</rdf:li></rdf:Alt>'
     xml = f"""<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>
@@ -479,13 +521,13 @@ def _xmp_packet(title: str, producer: str, created: str) -> bytes:
     xmlns:xmpRights="http://ns.adobe.com/xap/1.0/rights/">
    <dc:format>application/pdf</dc:format>
    <dc:title>{alt(title)}</dc:title>
-   <dc:description>{alt(META_SUBJECT)}</dc:description>
-   <dc:rights>{alt(META_RIGHTS)}</dc:rights>
+   <dc:description>{alt(subject)}</dc:description>
+   <dc:rights>{alt(rights)}</dc:rights>
    <dc:source>https://scryfall.com</dc:source>
    <dc:subject><rdf:Bag>{"".join(f"<rdf:li>{_xml(k.strip())}</rdf:li>" for k in META_KEYWORDS.split(";"))}</rdf:Bag></dc:subject>
    <xmpRights:Marked>True</xmpRights:Marked>
    <xmpRights:Owner><rdf:Bag><rdf:li>Wizards of the Coast LLC</rdf:li></rdf:Bag></xmpRights:Owner>
-   <xmpRights:UsageTerms>{alt(META_SUBJECT + " " + META_SOURCE)}</xmpRights:UsageTerms>
+   <xmpRights:UsageTerms>{alt(subject + " " + source)}</xmpRights:UsageTerms>
    <xmpRights:WebStatement>{FAN_CONTENT_POLICY}</xmpRights:WebStatement>
    <xmp:CreatorTool>{_xml(f"mtg-proxier {__version__} ({REPO_URL})")}</xmp:CreatorTool>
    <xmp:CreateDate>{created}</xmp:CreateDate>
@@ -499,7 +541,7 @@ def _xmp_packet(title: str, producer: str, created: str) -> bytes:
     return xml.encode("utf-8")
 
 
-def write_metadata(path: Path, title: str, notes: list[str] = ()) -> None:
+def write_metadata(path: Path, title: str, notes: list[str] = (), art: bool = True) -> None:
     """Stamp attribution into the PDF: standard Info fields, custom /Rights,
     /Source and /Generator keys, and an XMP packet (dc:rights, xmpRights:*),
     which is what Acrobat's copyright panel and asset managers read."""
@@ -512,15 +554,15 @@ def write_metadata(path: Path, title: str, notes: list[str] = ()) -> None:
     writer.add_metadata({
         "/Title": title,
         "/Author": "",
-        "/Subject": META_SUBJECT,
+        "/Subject": META_SUBJECT if art else META_SUBJECT_NO_ART,
         "/Keywords": META_KEYWORDS,
         "/Creator": f"mtg-proxier {__version__} ({REPO_URL})",
-        "/Rights": META_RIGHTS,
-        "/Source": META_SOURCE,
-        "/Generator": META_GENERATOR,
+        "/Rights": META_RIGHTS if art else META_RIGHTS_NO_ART,
+        "/Source": META_SOURCE if art else META_SOURCE_NO_ART,
+        "/Generator": META_GENERATOR if art else META_GENERATOR_NO_ART,
         "/NotIncluded": " | ".join(notes) if notes else "Nothing left out.",
     })
-    writer.xmp_metadata = _xmp_packet(title, producer, now.strftime("%Y-%m-%dT%H:%M:%SZ"))
+    writer.xmp_metadata = _xmp_packet(title, producer, now.strftime("%Y-%m-%dT%H:%M:%SZ"), art)
     from pypdf.generic import NameObject
     stream = writer.root_object["/Metadata"].get_object()      # tag it so readers recognize it
     stream[NameObject("/Type")] = NameObject("/Metadata")
@@ -533,6 +575,8 @@ def write_metadata(path: Path, title: str, notes: list[str] = ()) -> None:
 
 FOOTER = ("Playtest cards. Not for sale. Card images © Wizards of the Coast LLC. "
           "Images and data via Scryfall, not affiliated. Print at 100% / actual size.")
+FOOTER_NO_ART = ("Playtest cards, text only. Not for sale. Card text © Wizards of the Coast LLC. "
+                 "Data via Scryfall, not affiliated. Print at 100% / actual size.")
 
 
 def omission_notes(skipped_basics: Counter, missing: list[Entry]) -> list[str]:
@@ -562,7 +606,8 @@ def _fit(c, text: str, width_pt: float, size: float = 7.0, min_size: float = 5.0
     return text, size
 
 
-def render_pdf(images: list[Path], out: Path, layout: Layout, notes: list[str] = ()) -> int:
+def render_pdf(images: list, out: Path, layout: Layout, notes: list[str] = (), art: bool = True) -> int:
+    """images: card image Paths, or TextCards when printing with art off."""
     from reportlab import rl_config
     from reportlab.pdfgen import canvas
     from reportlab.lib.colors import black, HexColor
@@ -579,6 +624,9 @@ def render_pdf(images: list[Path], out: Path, layout: Layout, notes: list[str] =
         chunk = images[p * layout.per_page:(p + 1) * layout.per_page]
         for i, img in enumerate(chunk):
             x, y = layout.slot(i)
+            if isinstance(img, TextCard):
+                draw_text_card(c, img, x, y, layout.card_w, layout.card_h)
+                continue
             if layout.corner_fill:
                 c.setFillColor(HexColor("#000000") if layout.corner_fill == "black"
                                else HexColor(layout.corner_fill))
@@ -590,14 +638,149 @@ def render_pdf(images: list[Path], out: Path, layout: Layout, notes: list[str] =
             _crop_marks(c, layout, black)
         c.setFillColor(black)
         c.setFont("Helvetica", 6)
-        c.drawCentredString(pw / 2 * MM, 2 * MM, FOOTER)
+        c.drawCentredString(pw / 2 * MM, 2 * MM, FOOTER if art else FOOTER_NO_ART)
         c.drawRightString((pw - 5) * MM, (ph - 3) * MM, f"{p + 1}/{pages}")
         if p == 0 and notes:
             _page_one_notes(c, layout, notes)
         c.showPage()
     c.save()
-    write_metadata(out, out.stem, notes)
+    write_metadata(out, out.stem, notes, art=art)
     return pages
+
+
+# --------------------------------------------------------------------------
+# Text-only cards (--no-art)
+# --------------------------------------------------------------------------
+
+_PDF_SAFE = {"−": "-", "‐": "-", "‑": "-", " ": " ", " ": " ",
+             "★": "*", "→": "->", "∞": "infinity", "—": "—"}
+
+
+def pdf_text(s: str) -> str:
+    """The built-in PDF fonts only cover Windows-1252. Swap the few other
+    characters Scryfall uses (the planeswalker minus sign, mainly) for plain
+    ones, and anything else for '?', so nothing prints as a blank box."""
+    out = []
+    for ch in s or "":
+        ch = _PDF_SAFE.get(ch, ch)
+        try:
+            ch.encode("cp1252")
+        except UnicodeEncodeError:
+            ch = "?"
+        out.append(ch)
+    return "".join(out)
+
+
+def _stats(face: dict) -> str:
+    if face.get("power") is not None and face.get("toughness") is not None:
+        return f"{face['power']}/{face['toughness']}"
+    if face.get("loyalty") is not None:
+        return f"Loyalty {face['loyalty']}"
+    if face.get("defense") is not None:
+        return f"Defense {face['defense']}"
+    return ""
+
+
+def _face_lines(face: dict, width: float, s: float) -> list[tuple]:
+    """Draw list for one face at scale s, as (kind, height_mm, payload) rows.
+    width is in points; heights in mm."""
+    from reportlab.lib.utils import simpleSplit
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+    name_pt, type_pt, body_pt = 9.5 * s, 7.5 * s, 8.5 * s
+    rows = []
+    cost = pdf_text(face.get("mana_cost", ""))
+    name = pdf_text(face.get("name", ""))
+    cost_w = stringWidth(cost, "Helvetica", name_pt) if cost else 0
+    npt = name_pt
+    while npt > 5 and stringWidth(name, "Helvetica-Bold", npt) + cost_w + 4 > width:
+        npt -= 0.25
+    rows.append(("title", name_pt * 1.25 / MM, (name, npt, cost, name_pt)))
+    rows.append(("rule", 1.2, None))
+    for ln in simpleSplit(pdf_text(face.get("type_line", "")), "Helvetica-Oblique", type_pt, width) or [""]:
+        rows.append(("type", type_pt * 1.2 / MM, (ln, type_pt)))
+    rows.append(("rule", 1.6, None))
+    paras = pdf_text(face.get("oracle_text", "")).split("\n")
+    for k, para in enumerate(p for p in paras if p.strip()):
+        if k:
+            rows.append(("space", body_pt * 0.45 / MM, None))
+        for ln in simpleSplit(para, "Helvetica", body_pt, width):
+            rows.append(("body", body_pt * 1.18 / MM, (ln, body_pt)))
+    stats = _stats(face)
+    if stats:
+        rows.append(("stats", name_pt * 1.4 / MM, (pdf_text(stats), name_pt)))
+    return rows
+
+
+def draw_text_card(c, card: TextCard, x: float, y: float, w: float, h: float) -> None:
+    """Typeset one text-only card in the w x h mm box whose bottom-left is (x, y).
+    Shrinks every font together until all faces fit; black on white, thin lines."""
+    from reportlab.lib.colors import black, HexColor
+    grey = HexColor("#808080")
+    pad = 3.0                                  # mm inside the cut line
+    info_h = 3.2                               # bottom strip: set / number, "playtest card"
+    width_pt = (w - 2 * pad) * MM
+    room = h - 2 * pad - info_h
+    sep = 2.5                                  # mm between stacked halves
+    s = 1.0
+    while True:
+        blocks = [_face_lines(f, width_pt, s) for f in card.faces]
+        need = sum(sum(r[1] for r in b) for b in blocks) + sep * (len(blocks) - 1)
+        if need <= room or s <= 0.5:
+            break
+        s -= 0.03
+
+    c.saveState()
+    c.setStrokeColor(grey)
+    c.setLineWidth(0.3)
+    c.rect(x * MM, y * MM, w * MM, h * MM, stroke=1, fill=0)          # doubles as a cut guide
+    p = c.beginPath()                                                 # never draw past the card
+    p.rect(x * MM, y * MM, w * MM, h * MM)
+    c.clipPath(p, stroke=0, fill=0)
+    left, right = (x + pad) * MM, (x + w - pad) * MM
+    cur = y + h - pad                                                 # mm, moving down
+    single = len(blocks) == 1
+    for bi, rows in enumerate(blocks):
+        if bi:
+            cur -= sep / 2
+            c.setStrokeColor(grey)
+            c.setDash(2, 2)
+            c.line(left, cur * MM, right, cur * MM)
+            c.setDash()
+            cur -= sep / 2
+        for kind, rh, pl in rows:
+            if kind == "stats" and single:                            # bottom right, like a real card
+                c.setFillColor(black)
+                c.setFont("Helvetica-Bold", pl[1])
+                c.drawRightString(right, (y + pad + info_h) * MM, pl[0])
+                continue
+            base = (cur - rh * 0.8) * MM
+            c.setFillColor(black)
+            if kind == "title":
+                name, npt, cost, cpt = pl
+                c.setFont("Helvetica-Bold", npt)
+                c.drawString(left, base, name)
+                if cost:
+                    c.setFont("Helvetica", cpt)
+                    c.drawRightString(right, base, cost)
+            elif kind == "rule":
+                c.setStrokeColor(grey)
+                c.line(left, (cur - rh / 2) * MM, right, (cur - rh / 2) * MM)
+            elif kind == "type":
+                c.setFont("Helvetica-Oblique", pl[1])
+                c.drawString(left, base, pl[0])
+            elif kind == "body":
+                c.setFont("Helvetica", pl[1])
+                c.drawString(left, base, pl[0])
+            elif kind == "stats":
+                c.setFont("Helvetica-Bold", pl[1])
+                c.drawRightString(right, base, pl[0])
+            cur -= rh
+    c.setFillColor(grey)
+    c.setFont("Helvetica", 5)
+    where = " ".join(v for v in (card.set, card.collector_number) if v)
+    c.drawString(left, (y + pad - 0.5) * MM, pdf_text(" - ".join(v for v in (where, card.side) if v)))
+    c.drawRightString(right, (y + pad - 0.5) * MM, "Playtest card - not for sale")
+    c.restoreState()
 
 
 def _page_one_notes(c, layout: Layout, notes: list[str]) -> None:
@@ -667,6 +850,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--image", choices=["png", "large", "normal"], default="png",
                    help="Scryfall image size (png = 745x1040, best for print)")
     p.add_argument("--no-backs", action="store_true", help="skip back faces of double-faced cards")
+    p.add_argument("--no-art", action="store_true",
+                   help="text-only cards: typeset name, cost, type line, rules text and stats from "
+                        "Scryfall's card data instead of printing card images (no image downloads, "
+                        "almost no ink)")
     p.add_argument("--no-fuzzy", action="store_true",
                    help="don't retry unmatched names with Scryfall's fuzzy search (typo correction)")
     p.add_argument("--skip-basics", action="store_true",
@@ -732,7 +919,9 @@ def main(argv=None, session=None, sleep=time.sleep) -> int:
             if is_basic_land(c):
                 skipped_basics[c["name"]] += entries[i].qty
         found = {i: c for i, c in found.items() if not is_basic_land(c)}
-    if args.no_ub and found:
+    if args.no_ub and args.no_art:
+        print("  --no-ub skipped: with --no-art no card art is printed, so the printing doesn't matter")
+    elif args.no_ub and found:
         uniq = {c["id"]: c for c in found.values()}
         swaps, ub_only = sf.avoid_ub(list(uniq.values()))
         for old_id, new in swaps.items():
@@ -752,8 +941,11 @@ def main(argv=None, session=None, sleep=time.sleep) -> int:
             print(f"  {e.qty} x {card['name']} ({card['set'].upper()} {card['collector_number']})")
         return 1 if missing else 0
 
-    images: list[Path] = []
+    images: list = []
     for idx, card in sorted(found.items()):
+        if args.no_art:
+            images.extend(text_cards(card, backs=not args.no_backs) * entries[idx].qty)
+            continue
         urls = face_images(card, args.image, backs=not args.no_backs)
         paths = [sf.image(u) for u in urls]
         images.extend(paths * entries[idx].qty)
@@ -764,8 +956,8 @@ def main(argv=None, session=None, sleep=time.sleep) -> int:
                     corner_fill=None if args.corner_fill.lower() == "white" else args.corner_fill)
     out = args.output or args.decklist.with_suffix(".pdf")
     notes = omission_notes(skipped_basics, missing)
-    pages = render_pdf(images, out, layout, notes)
-    print(f"Wrote {out}: {len(images)} cards on {pages} page(s).")
+    pages = render_pdf(images, out, layout, notes, art=not args.no_art)
+    print(f"Wrote {out}: {len(images)} {'text-only ' if args.no_art else ''}cards on {pages} page(s).")
     for n in notes:
         print(f"  page 1 notes: {n}")
     if missing:
