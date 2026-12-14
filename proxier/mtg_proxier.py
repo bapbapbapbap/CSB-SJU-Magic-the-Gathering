@@ -725,16 +725,76 @@ def _stats(face: dict) -> str:
     return ""
 
 
+# Rules-text styling, as printed cards do it: loyalty costs bold, ability words
+# ("Landfall —") italic, reminder text "(...)" italic and grey, so the rules
+# themselves stand out. Modes ("• ", Spree's "+ {1} —") and loyalty abilities
+# get a hanging indent, so each one reads as its own block.
+FONT = {"r": "Helvetica", "i": "Helvetica-Oblique", "b": "Helvetica-Bold", "rem": "Helvetica-Oblique"}
+LOYALTY = re.compile(r"^(\[?[+\-]?(?:\d+|X)\]?:)\s")
+ABILITY_WORD = re.compile(r"^((?!Choose\b)[A-Z][A-Za-z' ]{2,30}?) — ")
+HANGING = re.compile(r"^(• |\+ )")
+REMINDER = re.compile(r"(\([^()]*\))")
+SCALE_MAX = 1.45          # short cards grow to ~12 pt body text; long ones shrink as before
+SCALE_MIN = 0.5
+
+
+def compact_cost(cost: str) -> str:
+    """{1}{G}{U} -> 1GU. Symbols longer than one character keep their braces ({G/U}, {10})."""
+    return re.sub(r"\{([^{}])\}", r"\1", cost or "")
+
+
+def rules_runs(para: str) -> tuple[list[tuple[str, str]], str]:
+    """One paragraph of rules text -> ([(text, style)], hanging-indent prefix)."""
+    runs, hang = [], ""
+    m = LOYALTY.match(para)
+    if m:
+        runs.append((m[1] + " ", "b"))
+        hang, para = m[1] + " ", para[m.end():]
+    else:
+        m = ABILITY_WORD.match(para)
+        if m:
+            runs.append((m[1], "i"))
+            para = para[len(m[1]):]
+        h = HANGING.match(para)
+        if h:
+            hang = h[1]
+    for k, piece in enumerate(REMINDER.split(para)):
+        if piece:
+            runs.append((piece, "rem" if k % 2 else "r"))
+    return runs, hang
+
+
+def wrap_runs(runs: list[tuple[str, str]], size: float, width: float, indent: float) -> list[list[tuple[str, str]]]:
+    """Greedy word wrap across styled runs. Lines after the first are `indent` pt narrower."""
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+    words = [(w, st) for text, st in runs for w in re.findall(r"\S+\s*|\s+", text)]
+    lines, line, used = [], [], 0.0
+    for w, st in words:
+        room = width - (indent if lines else 0)
+        ww = stringWidth(w, FONT[st], size)
+        if line and used + stringWidth(w.rstrip(), FONT[st], size) > room:
+            lines.append(line)
+            line, used = [], 0.0
+            if not w.strip():
+                continue
+        line.append((w, st))
+        used += ww
+    if line:
+        lines.append(line)
+    return lines or [[]]
+
+
 def _face_lines(face: dict, width: float, s: float) -> list[tuple]:
     """Draw list for one face at scale s, as (kind, height_mm, payload) rows.
     width is in points; heights in mm."""
     from reportlab.lib.utils import simpleSplit
     from reportlab.pdfbase.pdfmetrics import stringWidth
-    name_pt, type_pt, body_pt = 9.5 * s, 7.5 * s, 8.5 * s
+    head = min(s, 1.2)                         # titles grow less than rules text
+    name_pt, type_pt, body_pt = 9.5 * head, 7.5 * min(s, 1.25), 8.5 * s
     rows = []
-    cost = pdf_text(face.get("mana_cost", ""))
+    cost = pdf_text(compact_cost(face.get("mana_cost", "")))
     name = pdf_text(face.get("name", ""))
-    cost_w = stringWidth(cost, "Helvetica", name_pt) if cost else 0
+    cost_w = stringWidth(cost, "Helvetica-Bold", name_pt) if cost else 0
     npt = name_pt
     while npt > 5 and stringWidth(name, "Helvetica-Bold", npt) + cost_w + 4 > width:
         npt -= 0.25
@@ -747,11 +807,13 @@ def _face_lines(face: dict, width: float, s: float) -> list[tuple]:
     for k, para in enumerate(p for p in paras if p.strip()):
         if k:
             rows.append(("space", body_pt * 0.45 / MM, None))
-        for ln in simpleSplit(para, "Helvetica", body_pt, width):
-            rows.append(("body", body_pt * 1.18 / MM, (ln, body_pt)))
+        runs, hang = rules_runs(para)
+        indent = stringWidth(hang, "Helvetica-Bold" if LOYALTY.match(para) else "Helvetica", body_pt)
+        for i, ln in enumerate(wrap_runs(runs, body_pt, width, indent)):
+            rows.append(("body", body_pt * 1.18 / MM, (ln, body_pt, indent if i else 0)))
     stats = _stats(face)
     if stats:
-        rows.append(("stats", name_pt * 1.4 / MM, (pdf_text(stats), name_pt)))
+        rows.append(("stats", name_pt * 1.4 / MM, (pdf_text(stats), name_pt * 1.1)))
     return rows
 
 
@@ -759,17 +821,19 @@ def draw_text_card(c, card: TextCard, x: float, y: float, w: float, h: float) ->
     """Typeset one text-only card in the w x h mm box whose bottom-left is (x, y).
     Shrinks every font together until all faces fit; black on white, thin lines."""
     from reportlab.lib.colors import black, HexColor
+    from reportlab.pdfbase.pdfmetrics import stringWidth
     grey = HexColor("#808080")
+    reminder_grey = HexColor("#555555")         # dark enough to print clearly, light enough to recede
     pad = 3.0                                  # mm inside the cut line
     info_h = 3.2                               # bottom strip: set / number, "playtest card"
     width_pt = (w - 2 * pad) * MM
     room = h - 2 * pad - info_h
     sep = 2.5                                  # mm between stacked halves
-    s = 1.0
+    s = SCALE_MAX                              # biggest type that fits: short cards grow, long ones shrink
     while True:
         blocks = [_face_lines(f, width_pt, s) for f in card.faces]
         need = sum(sum(r[1] for r in b) for b in blocks) + sep * (len(blocks) - 1)
-        if need <= room or s <= 0.5:
+        if need <= room or s <= SCALE_MIN:
             break
         s -= 0.03
 
@@ -804,7 +868,7 @@ def draw_text_card(c, card: TextCard, x: float, y: float, w: float, h: float) ->
                 c.setFont("Helvetica-Bold", npt)
                 c.drawString(left, base, name)
                 if cost:
-                    c.setFont("Helvetica", cpt)
+                    c.setFont("Helvetica-Bold", cpt)
                     c.drawRightString(right, base, cost)
             elif kind == "rule":
                 c.setStrokeColor(grey)
@@ -813,8 +877,13 @@ def draw_text_card(c, card: TextCard, x: float, y: float, w: float, h: float) ->
                 c.setFont("Helvetica-Oblique", pl[1])
                 c.drawString(left, base, pl[0])
             elif kind == "body":
-                c.setFont("Helvetica", pl[1])
-                c.drawString(left, base, pl[0])
+                words, size, indent = pl
+                xx = left + indent
+                for w, st in words:
+                    c.setFont(FONT[st], size)
+                    c.setFillColor(reminder_grey if st == "rem" else black)
+                    c.drawString(xx, base, w)
+                    xx += stringWidth(w, FONT[st], size)
             elif kind == "stats":
                 c.setFont("Helvetica-Bold", pl[1])
                 c.drawRightString(right, base, pl[0])

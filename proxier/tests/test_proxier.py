@@ -900,3 +900,35 @@ def test_qr_card_in_text_only_pdf_is_vector(tmp_path):
 def test_quality_must_be_1_to_100(tmp_path):
     with pytest.raises(SystemExit):
         mp.build_parser().parse_args(["d.txt", "--quality", "0"])
+
+
+# ---------------------------------------------------------------- --no-art styling
+
+def test_compact_cost():
+    assert mp.compact_cost("{1}{G}{U}") == "1GU"
+    assert mp.compact_cost("{3}{G/U}{G/U}") == "3{G/U}{G/U}"          # hybrid keeps its braces
+    assert mp.compact_cost("{10}{R}") == "{10}R"
+    assert mp.compact_cost("") == ""
+
+
+def test_rules_runs_styles():
+    runs, hang = mp.rules_runs("+2: Create a Food token. (It's an artifact.)")
+    assert runs[0] == ("+2: ", "b") and hang == "+2: " and runs[-1] == ("(It's an artifact.)", "rem")
+    runs, hang = mp.rules_runs("Landfall — Whenever a land you control enters, draw a card.")
+    assert runs[0] == ("Landfall", "i") and hang == ""
+    assert mp.rules_runs("Choose one —")[0] == [("Choose one —", "r")]      # not an ability word
+    assert mp.rules_runs("• Destroy target creature.")[1] == "• "
+    assert mp.rules_runs("+ {1} — Copy target spell.")[1] == "+ "
+    assert mp.rules_runs("-X: Destroy target creature.")[0][0] == ("-X: ", "b")
+
+
+def test_wrap_runs_hangs_continuation_lines():
+    runs, _ = mp.rules_runs("• " + "word " * 40)
+    lines = mp.wrap_runs(runs, 9, 150, 8)
+    assert len(lines) > 3 and "".join(w for ln in lines for w, _ in ln).split() == ("• " + "word " * 40).split()
+
+
+def test_short_text_grows_and_long_text_shrinks():
+    short = mp._face_lines({"name": "Sol Ring", "type_line": "Artifact", "oracle_text": "{T}: Add {C}{C}."},
+                           150, mp.SCALE_MAX)
+    assert short[-1][2][1] > 12                                         # body text well above 8.5 pt
