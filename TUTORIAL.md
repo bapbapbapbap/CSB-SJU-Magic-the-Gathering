@@ -48,9 +48,11 @@ Copy one command, paste it into the terminal (right-click pastes), and press Ent
 
 ```
 Looking up 73 unique lines (73 cards) on Scryfall...
-Wrote ..\decks\precon-strength-in-numbers.pdf: 73 cards on 9 page(s).
+Wrote ..\decks\precon-strength-in-numbers.pdf: 73 cards on 9 page(s), … MB.
   page 1 notes: Basic lands not included (27): 17 Plains, 10 Mountain
 ```
+
+The last number is the PDF's size, roughly a third of a megabyte per card. The last page also has a QR code card that links back to this project.
 
 Downloading the images takes a few minutes the first time. Reprinting the same deck within a day is much faster, because images are kept for 24 hours.
 
@@ -125,6 +127,7 @@ Save it as a `.txt` file and run it the same way. If a name has a typo or is cut
 | `--no-backs` | Print only the front of double-faced cards |
 | `--no-ub` | Use non-Universes Beyond art wherever a non-UB printing exists |
 | `--page a4` | Print on A4 paper instead of US Letter |
+| `--no-qr` | Leave out the QR code card at the end |
 | `--gap 2` | Leave a 2 mm gap between cards, if you'd rather cut each card on its own |
 | `--exclude-category none` | Print everything, Maybeboard and Sideboard included |
 
