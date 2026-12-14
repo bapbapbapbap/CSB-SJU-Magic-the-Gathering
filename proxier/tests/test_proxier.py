@@ -813,3 +813,90 @@ def test_no_art_makes_no_ub_a_no_op(tmp_path, capsys):
                   "--cache-dir", str(tmp_path / "c")], session=s, sleep=lambda _: None)
     assert rc == 0 and s.searches == []
     assert "--no-ub skipped" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- JPEG images, QR card
+
+def _xobject_filters(pdf):
+    from pypdf import PdfReader
+    out = []
+    for page in PdfReader(str(pdf)).pages:
+        for xo in (page["/Resources"].get("/XObject") or {}).values():
+            f = xo.get_object().get("/Filter")
+            out += [f] if isinstance(f, str) else list(f or [])
+    return out
+
+
+def _links(pdf, page):
+    from pypdf import PdfReader
+    annots = PdfReader(str(pdf)).pages[page].get("/Annots") or []
+    return [a.get_object()["/A"]["/URI"] for a in annots if "/A" in a.get_object()]
+
+
+def test_card_images_embed_as_jpeg_by_default_and_png_with_lossless(tmp_path, capsys):
+    deck = tmp_path / "d.txt"
+    deck.write_text("1 Sol Ring\n1 Command Tower\n")
+    jpg, png = tmp_path / "j.pdf", tmp_path / "p.pdf"
+    for out, extra in ((jpg, []), (png, ["--lossless"])):
+        assert mp.main([str(deck), "-o", str(out), "--cache-dir", str(tmp_path / "c"), *extra],
+                       session=FakeSession(), sleep=lambda _: None) == 0
+    assert "/DCTDecode" in _xobject_filters(jpg) and "/DCTDecode" not in _xobject_filters(png)
+    assert " MB." in capsys.readouterr().out
+
+
+def test_jpeg_flattens_corners_onto_the_corner_fill(tmp_path):
+    from PIL import Image
+    src = tmp_path / "a.png"
+    src.write_bytes(_png((200, 30, 30, 255)))
+    black = Image.open(mp.print_image(src, 90, "#000000"))
+    white = Image.open(mp.print_image(src, 90, None))
+    assert black.mode == "RGB" and black.size == (745, 1040)            # full resolution kept
+    assert max(black.getpixel((0, 0))) < 20 and min(white.getpixel((0, 0))) > 235
+    assert abs(black.getpixel((372, 520))[0] - 200) < 8                 # card itself unchanged
+    assert mp.print_image(src, None, "#000000") == src                  # lossless: the PNG itself
+    jpg = tmp_path / "b.jpg"
+    jpg.write_bytes(b"x")
+    assert mp.print_image(jpg, 90, "#000000") == jpg                    # already JPEG: untouched
+
+
+def test_qr_card_fills_a_free_slot_on_the_last_page(tmp_path):
+    deck = tmp_path / "d.txt"
+    deck.write_text("1 Sol Ring\n")
+    out = tmp_path / "d.pdf"
+    mp.main([str(deck), "-o", str(out), "--cache-dir", str(tmp_path / "c")],
+            session=FakeSession(), sleep=lambda _: None)
+    assert _pages(out) == 1 and _links(out, 0) == [mp.REPO_URL]
+    assert "CSB-SJU-Magic-the-Gathering" in _pdf_text(out)
+
+
+def test_qr_card_gets_its_own_page_when_the_last_page_is_full(tmp_path):
+    deck = tmp_path / "d.txt"
+    deck.write_text("9 Sol Ring\n")
+    out = tmp_path / "d.pdf"
+    mp.main([str(deck), "-o", str(out), "--cache-dir", str(tmp_path / "c")],
+            session=FakeSession(), sleep=lambda _: None)
+    assert _pages(out) == 2 and _links(out, 0) == [] and _links(out, 1) == [mp.REPO_URL]
+    assert "2/2" in _pdf_text(out)
+
+
+def test_no_qr_flag(tmp_path):
+    deck = tmp_path / "d.txt"
+    deck.write_text("9 Sol Ring\n")
+    out = tmp_path / "d.pdf"
+    mp.main([str(deck), "-o", str(out), "--no-qr", "--cache-dir", str(tmp_path / "c")],
+            session=FakeSession(), sleep=lambda _: None)
+    assert _pages(out) == 1 and _links(out, 0) == []
+
+
+def test_qr_card_in_text_only_pdf_is_vector(tmp_path):
+    deck = tmp_path / "d.txt"
+    deck.write_text("1 Sol Ring\n")
+    out = tmp_path / "d.pdf"
+    mp.main([str(deck), "-o", str(out), "--no-art", "--cache-dir", str(tmp_path / "c")],
+            session=FakeSession(), sleep=lambda _: None)
+    assert _links(out, 0) == [mp.REPO_URL] and _xobject_filters(out) == []
+
+
+def test_quality_must_be_1_to_100(tmp_path):
+    with pytest.raises(SystemExit):
+        mp.build_parser().parse_args(["d.txt", "--quality", "0"])

@@ -59,8 +59,13 @@ SB: 1 Swords to Plowshares
 | `--gap MM` | Space between cards. The default, 0, means neighbors share a cut line, so a sheet takes 4 + 4 cuts. |
 | `--card-height MM` | Fine-tune if your printer scales. Width follows at 63:88. |
 | `--image png\|large\|normal` | Scryfall image size. `png` (745×1040) is the sharpest. |
+| `--quality 1-100` | JPEG quality for the card images inside the PDF (default `90`). Scryfall's PNGs are stored as JPEG at the same 745×1040 pixels (300 dpi at card size) with full color resolution, so rules text and mana symbols stay sharp. That cuts the PDF to roughly a third of its size, about 0.3 MB per card instead of 0.85 MB, with no visible difference on paper. `85` gets it smaller still. |
+| `--lossless` | Embeds Scryfall's PNGs as they are, for about three times the file size. |
+| `--no-qr` | Leaves out the QR card (below). |
 | `--corner-fill black\|white\|#hex` | Color behind the rounded corners of the image. |
 | `--dry-run` | Look everything up and list what would print, without downloading images or writing a PDF. |
+
+Every PDF ends with one extra card: a QR code to this repo, with its address written under it, so whoever ends up holding the printout can find the tool, the decklists and the deck box. It takes the first empty slot on the last page. If the last page is full, it goes on a page of its own. In a PDF viewer it's also a clickable link. It's drawn as vector shapes, so it costs no ink beyond the code itself and nothing in file size.
 
 Any card that still can't be found is listed with its line number, in the terminal and in the top margin of page 1 (*Not found, not printed (1): …*), so whoever gets the printout knows what to add. The PDF still gets made, and the exit code is 1.
 
@@ -75,7 +80,7 @@ Scryfall's API is free, and the tool follows their rules for using it:
 - Sends a real `User-Agent` (`mtg-proxier/<version>`) and an `Accept` header, which are required.
 - Looks cards up with `/cards/collection`, 75 at a time, no faster than 2 requests a second, and backs off on `429`.
 - Caches images for 24 hours (in `~/.cache/mtg-proxier`), so reprinting a deck doesn't hit the network again.
-- Prints card images **unaltered**: no cropping, stretching, recoloring, or watermarks, so the artist credit and copyright line stay on every card. To leave the art out, `--no-art` doesn't touch the images at all: it never downloads them and typesets the card from its text instead.
+- Prints card images **whole**: no cropping, stretching, recoloring, or watermarks, so the artist credit and copyright line stay on every card. The only change is the file format: the PNG is re-saved as a high-quality JPEG at full resolution to keep the PDF a sensible size (`--lossless` skips even that). To leave the art out, `--no-art` doesn't touch the images at all: it never downloads them and typesets the card from its text instead.
 
 ## Proxies, not counterfeits
 

@@ -5,9 +5,11 @@ playtest cards, using card images from the Scryfall API.
 
     python mtg_proxier.py deck.csv -o deck.pdf
 
-Card images are printed as-is: no cropping, stretching, recoloring or
+Card images are printed whole: no cropping, stretching, recoloring or
 watermarks, so the artist and copyright lines stay intact (Scryfall's image
-guidelines). With --no-art, no images are used at all: each card is typeset
+guidelines). Scryfall's PNGs are stored in the PDF as full-resolution,
+full-color JPEG (quality 90 by default, about a quarter of the size and
+indistinguishable in print); --lossless keeps them as PNG. With --no-art, no images are used at all: each card is typeset
 from Scryfall's card data (name, cost, type line, rules text, stats).
 Playtest cards are for personal, non-commercial use.
 """
@@ -26,7 +28,7 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 API = "https://api.scryfall.com"
 USER_AGENT = f"mtg-proxier/{__version__}"
@@ -39,6 +41,8 @@ IMAGE_INTERVAL = 0.05          # be polite to the image CDN too
 NAMED_INTERVAL = 0.1           # /cards/named and other API endpoints: 10 requests/second
 UB_BATCH = 15                  # oracle IDs per /cards/search query (keeps the q string short)
 CACHE_TTL = 24 * 3600          # Scryfall asks clients to cache for at least 24 h
+JPEG_QUALITY = 90              # 745x1040 at 63x88 mm is 300 dpi; q90 with no chroma subsampling
+                               # keeps rules text and mana symbols crisp at ~1/4 of the PNG's size
 
 MM = 72 / 25.4                 # PDF points per millimetre
 PAGE_SIZES = {"letter": (215.9, 279.4), "a4": (210.0, 297.0)}
@@ -402,6 +406,30 @@ class Scryfall:
         return path
 
 
+def print_image(path: Path, quality: int | None, fill: str | None) -> Path:
+    """The file to embed for one card image. Scryfall's PNG is lossless RGBA, which
+    a PDF stores at ~1.2 MB per card; re-encoded as JPEG at the same 745x1040 pixels
+    and full color resolution (4:4:4) it is ~0.3 MB and looks the same on paper.
+    The transparent rounded corners are flattened onto the corner fill color, which
+    is what gets drawn behind them anyway. quality=None, or an image that is already
+    a JPEG (--image large / normal), is embedded unchanged. Cached next to the PNG."""
+    if quality is None or path.suffix.lower() != ".png":
+        return path
+    from PIL import Image, ImageColor
+    rgb = ImageColor.getrgb(fill) if fill else (255, 255, 255)
+    out = path.with_name(f"{path.stem}.q{quality}.{'%02x%02x%02x' % rgb[:3]}.jpg")
+    if out.exists() and out.stat().st_mtime >= path.stat().st_mtime:
+        return out
+    with Image.open(path) as im:
+        im = im.convert("RGBA")
+        flat = Image.new("RGB", im.size, rgb[:3])
+        flat.paste(im, mask=im.getchannel("A"))
+    tmp = out.with_suffix(".tmp")
+    flat.save(tmp, "JPEG", quality=quality, subsampling=0, optimize=True)
+    os.replace(tmp, out)
+    return out
+
+
 def face_images(card: dict, size: str, backs: bool) -> list[str]:
     """Image URLs to print for one copy of a card: front, plus back for
     transform / modal double-faced cards when backs=True."""
@@ -606,8 +634,12 @@ def _fit(c, text: str, width_pt: float, size: float = 7.0, min_size: float = 5.0
     return text, size
 
 
-def render_pdf(images: list, out: Path, layout: Layout, notes: list[str] = (), art: bool = True) -> int:
-    """images: card image Paths, or TextCards when printing with art off."""
+def render_pdf(images: list, out: Path, layout: Layout, notes: list[str] = (), art: bool = True,
+               quality: int | None = JPEG_QUALITY, qr: bool = True) -> int:
+    """images: card image Paths, or TextCards when printing with art off.
+    quality: JPEG quality for PNG card images (None = embed the PNG losslessly).
+    qr: end with a card-size panel holding a QR code to the repo, in the first
+    empty slot of the last page, or on a page of its own if the last page is full."""
     from reportlab import rl_config
     from reportlab.pdfgen import canvas
     from reportlab.lib.colors import black, HexColor
@@ -619,7 +651,15 @@ def render_pdf(images: list, out: Path, layout: Layout, notes: list[str] = (), a
     c.setTitle(out.stem)
     c.setAuthor("")
     c.setCreator(f"mtg-proxier {__version__} ({REPO_URL})")
-    pages = max(1, -(-len(images) // layout.per_page))
+    card_pages = max(1, -(-len(images) // layout.per_page))
+    qr_slot = len(images) - (card_pages - 1) * layout.per_page if qr else None
+    if qr_slot is not None and qr_slot >= layout.per_page:     # last page full: one more page
+        qr_page, qr_slot = card_pages, layout.per_page // 2    # centre slot of its own page
+    else:
+        qr_page = card_pages - 1
+    pages = card_pages + (qr and qr_page == card_pages)
+    fill = None if not layout.corner_fill else ("#000000" if layout.corner_fill == "black"
+                                                 else layout.corner_fill)
     for p in range(pages):
         chunk = images[p * layout.per_page:(p + 1) * layout.per_page]
         for i, img in enumerate(chunk):
@@ -632,9 +672,13 @@ def render_pdf(images: list, out: Path, layout: Layout, notes: list[str] = (), a
                                else HexColor(layout.corner_fill))
                 c.rect(x * MM, y * MM, layout.card_w * MM, layout.card_h * MM, stroke=0, fill=1)
             # preserveAspectRatio: never stretch the card image
-            c.drawImage(str(img), x * MM, y * MM, layout.card_w * MM, layout.card_h * MM,
+            c.drawImage(str(print_image(img, quality, fill)), x * MM, y * MM,
+                        layout.card_w * MM, layout.card_h * MM,
                         preserveAspectRatio=True, anchor="c", mask="auto")
-        if layout.crop_marks:
+        if qr and p == qr_page:
+            x, y = layout.slot(qr_slot)
+            draw_qr_card(c, x, y, layout.card_w, layout.card_h)
+        if layout.crop_marks and chunk:
             _crop_marks(c, layout, black)
         c.setFillColor(black)
         c.setFont("Helvetica", 6)
@@ -783,6 +827,57 @@ def draw_text_card(c, card: TextCard, x: float, y: float, w: float, h: float) ->
     c.restoreState()
 
 
+QR_LINES = ("Decklists, deck box and this tool,", "free and open source:")
+REPO_SHORT = REPO_URL.removeprefix("https://")
+
+
+def draw_qr_card(c, x: float, y: float, w: float, h: float) -> None:
+    """A card-size panel with a QR code to the repo, in the w x h mm box whose
+    bottom-left is (x, y). Vector, black on white, thin grey border to cut on.
+    The QR is also a clickable link in the PDF."""
+    from reportlab.graphics import renderPDF
+    from reportlab.graphics.barcode.qr import QrCodeWidget
+    from reportlab.graphics.shapes import Drawing
+    from reportlab.lib.colors import black, white, HexColor
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+    grey = HexColor("#808080")
+    c.saveState()
+    c.setFillColor(white)
+    c.setStrokeColor(grey)
+    c.setLineWidth(0.3)
+    c.rect(x * MM, y * MM, w * MM, h * MM, stroke=1, fill=1)
+    cx = (x + w / 2) * MM
+    c.setFillColor(black)
+    c.setFont("Helvetica-Bold", 12)
+    c.drawCentredString(cx, (y + h - 9) * MM, "mtg-proxier")
+    c.setFont("Helvetica", 7)
+    c.drawCentredString(cx, (y + h - 13) * MM, "Made with a free playtest card printer")
+    side = min(w - 14, h - 40)                          # mm; ~49 mm on a standard card
+    widget = QrCodeWidget(REPO_URL, barLevel="M", barBorder=0)
+    bx0, by0, bx1, by1 = widget.getBounds()
+    d = Drawing(side * MM, side * MM,
+                transform=[side * MM / (bx1 - bx0), 0, 0, side * MM / (by1 - by0), 0, 0])
+    d.add(widget)
+    qx, qy = x + (w - side) / 2, y + (h - side) / 2 - 1.5
+    renderPDF.draw(d, c, qx * MM, qy * MM)
+    c.linkURL(REPO_URL, (qx * MM, qy * MM, (qx + side) * MM, (qy + side) * MM), relative=0)
+    c.setFillColor(black)
+    c.setFont("Helvetica", 6.5)
+    yline = qy - 4.5
+    for t in QR_LINES:
+        c.drawCentredString(cx, yline * MM, t)
+        yline -= 3
+    head, _, tail = REPO_SHORT.rpartition("/")
+    for t in (head + "/", tail):
+        size = 6.5
+        while size > 4.5 and stringWidth(t, "Helvetica-Bold", size) > (w - 6) * MM:
+            size -= 0.25
+        c.setFont("Helvetica-Bold", size)
+        c.drawCentredString(cx, yline * MM, t)
+        yline -= 3
+    c.restoreState()
+
+
 def _page_one_notes(c, layout: Layout, notes: list[str]) -> None:
     """Top margin of page 1, clear of the crop ticks (which end 3 mm past the grid)."""
     from reportlab.lib.colors import black
@@ -837,6 +932,13 @@ def default_cache() -> Path:
     return Path(base) / "mtg-proxier"
 
 
+def _quality(v: str) -> int:
+    q = int(v)
+    if not 1 <= q <= 100:
+        raise argparse.ArgumentTypeError("must be 1-100")
+    return q
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="mtg-proxier",
@@ -849,6 +951,13 @@ def build_parser() -> argparse.ArgumentParser:
                    help="mm; width follows at 63/88 (use to correct printer scaling)")
     p.add_argument("--image", choices=["png", "large", "normal"], default="png",
                    help="Scryfall image size (png = 745x1040, best for print)")
+    p.add_argument("--quality", type=_quality, default=JPEG_QUALITY, metavar="1-100",
+                   help=f"JPEG quality for card images in the PDF (default {JPEG_QUALITY}: about a quarter "
+                        "of the PNG's size, same 745x1040 pixels, no visible difference in print)")
+    p.add_argument("--lossless", action="store_true",
+                   help="embed Scryfall's PNGs as they are (about 4x larger PDF)")
+    p.add_argument("--no-qr", action="store_true",
+                   help="leave out the card-size QR code to this project's GitHub at the end")
     p.add_argument("--no-backs", action="store_true", help="skip back faces of double-faced cards")
     p.add_argument("--no-art", action="store_true",
                    help="text-only cards: typeset name, cost, type line, rules text and stats from "
@@ -956,8 +1065,10 @@ def main(argv=None, session=None, sleep=time.sleep) -> int:
                     corner_fill=None if args.corner_fill.lower() == "white" else args.corner_fill)
     out = args.output or args.decklist.with_suffix(".pdf")
     notes = omission_notes(skipped_basics, missing)
-    pages = render_pdf(images, out, layout, notes, art=not args.no_art)
-    print(f"Wrote {out}: {len(images)} {'text-only ' if args.no_art else ''}cards on {pages} page(s).")
+    pages = render_pdf(images, out, layout, notes, art=not args.no_art,
+                       quality=None if args.lossless else args.quality, qr=not args.no_qr)
+    print(f"Wrote {out}: {len(images)} {'text-only ' if args.no_art else ''}cards on {pages} page(s), "
+          f"{out.stat().st_size / 1e6:.1f} MB.")
     for n in notes:
         print(f"  page 1 notes: {n}")
     if missing:
